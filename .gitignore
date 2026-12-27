@@ -1,0 +1,33 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local data — never commit measurements or photos
+*.db
+*.db-shm
+*.db-wal
+data/
+backups/
+*.jpg
+*.jpeg
+*.png
+!docs/images/**
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

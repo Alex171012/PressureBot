@@ -1,0 +1,25 @@
+services:
+  bot:
+    build: .
+    container_name: pressurebot
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      DATABASE_PATH: /data/pressurebot.db
+      MPLCONFIGDIR: /tmp/matplotlib
+    volumes:
+      - pressurebot_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  pressurebot_data:
