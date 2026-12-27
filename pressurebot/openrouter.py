@@ -87,13 +87,17 @@ class OpenRouterClient:
         model: str,
         base_url: str = "https://openrouter.ai/api/v1",
         timeout_seconds: float = 90,
+        max_tokens: int = 1000,
         app_url: str = "https://github.com/Alex171012/PressureBot",
         transport: httpx.AsyncBaseTransport | None = None,
     ):
+        if max_tokens < 1:
+            raise ValueError("max_tokens must be positive")
         self.api_key = api_key
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self.max_tokens = max_tokens
         self.app_url = app_url
         self.transport = transport
 
@@ -165,6 +169,7 @@ class OpenRouterClient:
                 },
             ],
             "temperature": 0,
+            "max_tokens": self.max_tokens,
         }
 
 
@@ -283,4 +288,19 @@ def _error_detail(response: httpx.Response) -> str:
             detail = str(error)
     except (ValueError, AttributeError):
         detail = response.text
+    return _sanitize_error_detail(detail)
+
+
+def _sanitize_error_detail(detail: str) -> str:
+    """Keep provider diagnostics without logging URLs, credentials or image data."""
+
+    detail = re.sub(r"https?://\S+", "<redacted-url>", detail)
+    detail = re.sub(
+        r"(?i)\b(?:sk-or-v1-|github_pat_|ghp_|gho_)[A-Za-z0-9_-]+",
+        "<redacted-credential>",
+        detail,
+    )
+    detail = re.sub(r"(?i)(bearer\s+)[^\s,;]+", r"\1<redacted>", detail)
+    detail = re.sub(r"(?i)\b[a-f0-9]{32,}\b", "<redacted-id>", detail)
+    detail = re.sub(r"[A-Za-z0-9+/]{200,}={0,2}", "<redacted-data>", detail)
     return detail[:500] or "Unknown API error"

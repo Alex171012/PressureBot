@@ -644,6 +644,7 @@ async def run(settings: Settings) -> None:
         model=settings.openrouter_model,
         base_url=settings.openrouter_base_url,
         timeout_seconds=settings.openrouter_timeout_seconds,
+        max_tokens=settings.openrouter_max_tokens,
         app_url=settings.app_url,
     )
     dispatcher = create_dispatcher(settings, database, scheduler)

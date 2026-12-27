@@ -20,6 +20,11 @@ def test_allowed_ids_are_parsed_and_deduplicated() -> None:
     settings = make_settings()
     assert settings.allowed_ids == frozenset({123, 456})
     assert settings.timezone == "Europe/Moscow"
+    assert settings.openrouter_max_tokens == 1000
+
+
+def test_openrouter_max_tokens_is_configurable() -> None:
+    assert make_settings(openrouter_max_tokens=2000).openrouter_max_tokens == 2000
 
 
 @pytest.mark.parametrize(

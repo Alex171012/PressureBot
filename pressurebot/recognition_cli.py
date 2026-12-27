@@ -17,6 +17,7 @@ async def _recognize(settings: Settings, image: Path) -> dict[str, int | None]:
         model=settings.openrouter_model,
         base_url=settings.openrouter_base_url,
         timeout_seconds=settings.openrouter_timeout_seconds,
+        max_tokens=settings.openrouter_max_tokens,
         app_url=settings.app_url,
     )
     reading = await client.recognize_jpeg(jpeg)

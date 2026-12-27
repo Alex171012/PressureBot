@@ -66,6 +66,7 @@ async def test_client_sends_compatible_image_request_first() -> None:
         payload = json.loads(request.content)
         assert payload["model"] == "test/vision"
         assert payload["temperature"] == 0
+        assert payload["max_tokens"] == 1000
         assert "response_format" not in payload
         assert request.headers["Authorization"] == "Bearer secret"
         image_part = payload["messages"][1]["content"][1]
@@ -109,9 +110,19 @@ async def test_client_retries_with_json_schema_only_after_parse_error() -> None:
     assert calls == 2
 
 
-async def test_client_surfaces_api_error_without_credentials() -> None:
+async def test_client_surfaces_sanitized_api_error_without_credentials() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(400, json={"error": {"message": "Bad model"}})
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": (
+                        "Bad model; visit https://openrouter.ai/workspaces/default/keys/"
+                        "0123456789abcdef0123456789abcdef using sk-or-v1-secret-key"
+                    )
+                }
+            },
+        )
 
     client = OpenRouterClient(
         api_key="secret",
@@ -122,4 +133,8 @@ async def test_client_surfaces_api_error_without_credentials() -> None:
         await client.recognize_jpeg(b"jpeg")
     assert error.value.status_code == 400
     assert "Bad model" in str(error.value)
+    assert "<redacted-url>" in str(error.value)
+    assert "<redacted-credential>" in str(error.value)
+    assert "0123456789abcdef" not in str(error.value)
+    assert "sk-or-v1-secret-key" not in str(error.value)
     assert "secret" not in str(error.value)

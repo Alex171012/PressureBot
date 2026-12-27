@@ -26,6 +26,7 @@ class Settings(BaseSettings):
 
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_timeout_seconds: float = Field(default=90, gt=0)
+    openrouter_max_tokens: int = Field(default=1000, ge=100, le=8000)
     app_url: str = "https://github.com/Alex171012/PressureBot"
 
     max_image_size_bytes: int = Field(default=15 * 1024 * 1024, gt=0)
