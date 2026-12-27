@@ -159,12 +159,31 @@ async def test_dispatcher_end_to_end_flow_and_access_control(
             )
             assert answer.await_count == 1
             callback_answer.assert_awaited()
+            markup = answer.await_args.kwargs["reply_markup"]
+            assert markup.inline_keyboard[0][0].callback_data == "average:10"
 
         measurements = await database.list_measurements(123)
         assert len(measurements) == 1
         assert measurements[0].source == "photo"
         assert measurements[0].systolic == 120
         assert await database.get_pending(pending.id, 123) is None
+
+        with (
+            patch.object(Message, "answer", new=AsyncMock()) as answer,
+            patch.object(CallbackQuery, "answer", new=AsyncMock()),
+        ):
+            await dispatcher.feed_update(bot, callback_update(8, 123, "average:10"), **workflow)
+            assert answer.await_count == 1
+
+        averaged = await database.list_all_measurements(123)
+        assert len(averaged) == 1
+        assert averaged[0].is_average is True
+        assert averaged[0].sample_count == 1
+
+        with patch.object(Message, "answer", new=AsyncMock()) as answer:
+            await dispatcher.feed_update(bot, message_update(9, 123, "/average"), **workflow)
+            assert answer.await_count == 1
+        assert len(await database.list_all_measurements(123)) == 1
     finally:
         scheduler.shutdown()
         await bot.session.close()

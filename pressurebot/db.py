@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS measurements (
     measured_at TEXT NOT NULL,
     source TEXT NOT NULL CHECK(source IN ('photo', 'manual')),
     created_at TEXT NOT NULL,
+    is_average INTEGER NOT NULL DEFAULT 0,
+    sample_count INTEGER NOT NULL DEFAULT 1,
+    window_started_at TEXT,
+    window_ended_at TEXT,
     CHECK(systolic > diastolic)
 );
 
@@ -56,6 +60,28 @@ CREATE TABLE IF NOT EXISTS pending_measurements (
 CREATE INDEX IF NOT EXISTS idx_pending_expiry ON pending_measurements(expires_at);
 """
 
+_MEASUREMENT_COLUMNS = {
+    "is_average": "INTEGER NOT NULL DEFAULT 0",
+    "sample_count": "INTEGER NOT NULL DEFAULT 1",
+    "window_started_at": "TEXT",
+    "window_ended_at": "TEXT",
+}
+
+
+async def _migrate_measurements(connection: aiosqlite.Connection) -> None:
+    cursor = await connection.execute("PRAGMA table_info(measurements)")
+    rows = await cursor.fetchall()
+    existing = {row["name"] for row in rows}
+    for name, definition in _MEASUREMENT_COLUMNS.items():
+        if name not in existing:
+            await connection.execute(f"ALTER TABLE measurements ADD COLUMN {name} {definition}")
+
+
+def _rounded_mean(values: Sequence[int]) -> int:
+    """Round positive arithmetic means to the nearest integer, halves upward."""
+
+    return int(sum(values) / len(values) + 0.5)
+
 
 class Database:
     def __init__(self, path: Path):
@@ -77,6 +103,7 @@ class Database:
         async with self._connection() as connection:
             await connection.execute("PRAGMA journal_mode = WAL")
             await connection.executescript(_SCHEMA)
+            await _migrate_measurements(connection)
             await connection.commit()
 
     async def ensure_user(self, telegram_id: int, timezone_name: str) -> User:
@@ -367,6 +394,88 @@ class Database:
             created_at=created_at_dt,
         )
 
+    async def average_recent_measurements(
+        self,
+        user_id: int,
+        window_minutes: int = 10,
+        now: datetime | None = None,
+    ) -> Measurement | None:
+        """Average recent single measurements and replace them with one average row."""
+
+        if window_minutes <= 0:
+            raise ValueError("window_minutes must be positive")
+        now_dt = as_utc(now or utc_now())
+        since = now_dt - timedelta(minutes=window_minutes)
+        async with self._connection() as connection:
+            await connection.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await connection.execute(
+                    """
+                    SELECT * FROM measurements
+                    WHERE user_id = ?
+                      AND is_average = 0
+                      AND measured_at >= ?
+                      AND measured_at <= ?
+                    ORDER BY measured_at, id
+                    """,
+                    (user_id, serialize_datetime(since), serialize_datetime(now_dt)),
+                )
+                rows = await cursor.fetchall()
+                if not rows:
+                    await connection.rollback()
+                    return None
+
+                pulse_values = [row["pulse"] for row in rows if row["pulse"] is not None]
+                reading = Reading(
+                    systolic=_rounded_mean([row["systolic"] for row in rows]),
+                    diastolic=_rounded_mean([row["diastolic"] for row in rows]),
+                    pulse=_rounded_mean(pulse_values) if pulse_values else None,
+                )
+                cursor = await connection.execute(
+                    """
+                    INSERT INTO measurements(
+                        user_id, systolic, diastolic, pulse, measured_at, source,
+                        created_at, is_average, sample_count,
+                        window_started_at, window_ended_at
+                    ) VALUES (?, ?, ?, ?, ?, 'manual', ?, 1, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        reading.systolic,
+                        reading.diastolic,
+                        reading.pulse,
+                        serialize_datetime(now_dt),
+                        serialize_datetime(now_dt),
+                        len(rows),
+                        serialize_datetime(since),
+                        serialize_datetime(now_dt),
+                    ),
+                )
+                average_id = int(cursor.lastrowid)
+                placeholders = ",".join("?" for _ in rows)
+                await connection.execute(
+                    f"DELETE FROM measurements WHERE id IN ({placeholders}) AND user_id = ?",
+                    [*(row["id"] for row in rows), user_id],
+                )
+                await connection.commit()
+                return Measurement(
+                    id=average_id,
+                    user_id=user_id,
+                    systolic=reading.systolic,
+                    diastolic=reading.diastolic,
+                    pulse=reading.pulse,
+                    measured_at=now_dt,
+                    source="manual",
+                    created_at=now_dt,
+                    is_average=True,
+                    sample_count=len(rows),
+                    window_started_at=since,
+                    window_ended_at=now_dt,
+                )
+            except Exception:
+                await connection.rollback()
+                raise
+
     async def get_measurement(self, measurement_id: int, user_id: int) -> Measurement | None:
         async with self._connection() as connection:
             cursor = await connection.execute(
@@ -482,6 +591,14 @@ def _measurement_from_row(row: sqlite3.Row) -> Measurement:
         measured_at=parse_datetime(row["measured_at"]),
         source=row["source"],
         created_at=parse_datetime(row["created_at"]),
+        is_average=bool(row["is_average"]),
+        sample_count=row["sample_count"],
+        window_started_at=(
+            parse_datetime(row["window_started_at"]) if row["window_started_at"] else None
+        ),
+        window_ended_at=(
+            parse_datetime(row["window_ended_at"]) if row["window_ended_at"] else None
+        ),
     )
 
 

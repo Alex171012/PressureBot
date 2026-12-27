@@ -42,6 +42,7 @@ _HELP_TEXT = (
     "✏️ Или введите показания вручную: 120/80 72 (пульс необязателен).\n\n"
     "/reminders — времена напоминаний\n"
     "/history — последние показания\n"
+    "/average — среднее за последние 10 минут\n"
     "/graph — график за 7, 30 или 90 дней\n"
     "/export — выгрузить все показания в CSV\n"
     "/backup — получить резервную копию базы\n"
@@ -94,6 +95,23 @@ async def history_command(
             format_reading(measurement, db_user.timezone),
             reply_markup=keyboards.measurement_delete_keyboard(measurement.id),
         )
+
+
+@router.message(Command("average"))
+@router.message(Command("avg"))
+async def average_command(
+    message: Message, state: FSMContext, db_user: User, database: Database
+) -> None:
+    await state.clear()
+    await _answer_with_average(message, db_user, database)
+
+
+@router.callback_query(F.data == "average:10")
+async def average_callback(callback: CallbackQuery, db_user: User, database: Database) -> None:
+    await callback.answer("Считаю среднее…")
+    target = _callback_message(callback)
+    if target is not None:
+        await _answer_with_average(target, db_user, database)
 
 
 @router.message(Command("graph"))
@@ -267,7 +285,13 @@ async def manual_measurement_message(
         db_user.telegram_id, reading, measured_at=utc_now(), source="manual"
     )
     await state.clear()
-    await message.answer("Показания сохранены:\n\n" + format_reading(measurement, db_user.timezone))
+    await message.answer(
+        "Показания сохранены:\n\n"
+        + format_reading(measurement, db_user.timezone)
+        + "\n\nОтправьте новое фото для следующего измерения "
+        "или нажмите «Взять за 10 минут», если закончили.",
+        reply_markup=keyboards.average_keyboard(),
+    )
 
 
 @router.callback_query(F.data.startswith("measure:edit:"))
@@ -345,7 +369,9 @@ async def confirm_measurement_callback(
         await target.answer(
             "Показания сохранены:\n\n"
             + format_reading(measurement, db_user.timezone)
-            + "\n\nГрафик доступен по команде /graph"
+            + "\n\nОтправьте новое фото для следующего измерения "
+            "или нажмите «Взять за 10 минут», если закончили.",
+            reply_markup=keyboards.average_keyboard(),
         )
 
 
@@ -530,6 +556,23 @@ async def unknown_text(message: Message, state: FSMContext) -> None:
     await message.answer("Я понимаю фото тонометра и команды. Откройте /help для списка команд.")
 
 
+async def _answer_with_average(message: Message, db_user: User, database: Database) -> None:
+    average = await database.average_recent_measurements(db_user.telegram_id, window_minutes=10)
+    if average is None:
+        await message.answer(
+            "За последние 10 минут нет новых подтверждённых измерений. "
+            "Отправьте фото или введите значения вручную.",
+            reply_markup=keyboards.manual_keyboard(),
+        )
+        return
+    await message.answer(
+        "📊 В историю добавлено среднее за последние 10 минут:\n\n"
+        + format_reading(average, db_user.timezone)
+        + "\n\nИсходные измерения удалены. Повторное усреднение без новых измерений "
+        "не выполнится."
+    )
+
+
 async def _process_image(
     message: Message,
     *,
@@ -621,6 +664,7 @@ async def _on_startup(bot: Bot, database: Database, scheduler: ReminderScheduler
                 BotCommand(command="start", description="Инструкция"),
                 BotCommand(command="reminders", description="Напоминания"),
                 BotCommand(command="history", description="Последние показания"),
+                BotCommand(command="average", description="Среднее за 10 минут"),
                 BotCommand(command="graph", description="График показаний"),
                 BotCommand(command="export", description="Экспорт CSV"),
                 BotCommand(command="backup", description="Резервная копия"),

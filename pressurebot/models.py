@@ -37,6 +37,10 @@ class Measurement:
     measured_at: datetime
     source: str
     created_at: datetime
+    is_average: bool = False
+    sample_count: int = 1
+    window_started_at: datetime | None = None
+    window_ended_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

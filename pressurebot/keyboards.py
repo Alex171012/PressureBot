@@ -43,6 +43,14 @@ def manual_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def average_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📊 Взять за 10 минут", callback_data="average:10")]
+        ]
+    )
+
+
 def cancel_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="Отменить", callback_data="state:cancel")]]
