@@ -35,6 +35,16 @@ def test_parse_reading_response_accepts_content_parts() -> None:
     assert parse_reading_response(response_with(content)) == Reading(120, 80, 72)
 
 
+def test_parse_reading_response_accepts_common_aliases_and_units() -> None:
+    content = '{"SYS":"120 mmHg","DIA":80.0,"heart_rate":"72 bpm"}'
+    assert parse_reading_response(response_with(content)) == Reading(120, 80, 72)
+
+
+def test_parse_reading_response_accepts_russian_field_names() -> None:
+    content = '{"верхнее":120,"нижнее":80,"пульс":72}'
+    assert parse_reading_response(response_with(content)) == Reading(120, 80, 72)
+
+
 @pytest.mark.parametrize(
     "content",
     [
@@ -51,12 +61,12 @@ def test_parse_reading_response_rejects_missing_or_invalid_values(content: str) 
         parse_reading_response(response_with(content))
 
 
-async def test_client_sends_image_and_structured_output_request() -> None:
+async def test_client_sends_compatible_image_request_first() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         assert payload["model"] == "test/vision"
         assert payload["temperature"] == 0
-        assert payload["response_format"]["type"] == "json_schema"
+        assert "response_format" not in payload
         assert request.headers["Authorization"] == "Bearer secret"
         image_part = payload["messages"][1]["content"][1]
         assert image_part["image_url"]["url"].startswith("data:image/jpeg;base64,")
@@ -71,6 +81,32 @@ async def test_client_sends_image_and_structured_output_request() -> None:
         transport=httpx.MockTransport(handler),
     )
     assert await client.recognize_jpeg(b"jpeg") == Reading(120, 80, 72)
+
+
+async def test_client_retries_with_json_schema_only_after_parse_error() -> None:
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        payload = json.loads(request.content)
+        if calls == 1:
+            assert "response_format" not in payload
+            return httpx.Response(200, json=response_with("I cannot format this as JSON"))
+        assert payload["response_format"]["type"] == "json_schema"
+        assert payload["response_format"]["json_schema"]["strict"] is False
+        return httpx.Response(
+            200,
+            json=response_with('{"systolic":120,"diastolic":80,"pulse":72}'),
+        )
+
+    client = OpenRouterClient(
+        api_key="secret",
+        model="test/vision",
+        transport=httpx.MockTransport(handler),
+    )
+    assert await client.recognize_jpeg(b"jpeg") == Reading(120, 80, 72)
+    assert calls == 2
 
 
 async def test_client_surfaces_api_error_without_credentials() -> None:

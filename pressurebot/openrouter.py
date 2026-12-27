@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import re
 from typing import Any
 
@@ -7,24 +8,60 @@ import httpx
 
 from pressurebot.models import Reading
 
+logger = logging.getLogger(__name__)
+
 _SYSTEM_PROMPT = """
 You extract readings from a blood pressure monitor photo.
-Return JSON only, with no markdown or explanation.
+Return one JSON object only, with no markdown or explanation.
+The object must have exactly three keys: systolic, diastolic and pulse.
 Use the monitor labels: SYS/systolic is the upper number, DIA/diastolic is the lower number,
-and PULSE/bpm is the heart rate. Do not estimate or invent unreadable values.
-If a value is not clearly visible, set it to null.
-Do not use values from other numbers on the screen.
+and PULSE/bpm is the heart rate. Values must be integers without units.
+If pulse is not clearly visible, set pulse to null.
+Do not estimate or invent unreadable values. Do not use other numbers on the screen.
 """.strip()
 
 _RESPONSE_SCHEMA = {
     "type": "object",
     "properties": {
-        "systolic": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
-        "diastolic": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
-        "pulse": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "systolic": {
+            "description": "The upper SYS blood pressure value as an integer",
+            "anyOf": [{"type": "integer"}, {"type": "null"}],
+        },
+        "diastolic": {
+            "description": "The lower DIA blood pressure value as an integer",
+            "anyOf": [{"type": "integer"}, {"type": "null"}],
+        },
+        "pulse": {
+            "description": "The PULSE heart rate as an integer, or null if unreadable",
+            "anyOf": [{"type": "integer"}, {"type": "null"}],
+        },
     },
     "required": ["systolic", "diastolic", "pulse"],
     "additionalProperties": False,
+}
+
+_FIELD_ALIASES = {
+    "systolic": {
+        "systolic",
+        "sys",
+        "upper",
+        "upper_pressure",
+        "systolic_pressure",
+        "pressure_systolic",
+        "верхнее",
+        "верхнее_давление",
+    },
+    "diastolic": {
+        "diastolic",
+        "dia",
+        "lower",
+        "lower_pressure",
+        "diastolic_pressure",
+        "pressure_diastolic",
+        "нижнее",
+        "нижнее_давление",
+    },
+    "pulse": {"pulse", "bpm", "heart_rate", "heartrate", "пульс"},
 }
 
 
@@ -62,34 +99,7 @@ class OpenRouterClient:
 
     async def recognize_jpeg(self, jpeg_bytes: bytes) -> Reading:
         encoded = base64.b64encode(jpeg_bytes).decode("ascii")
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": "Extract the blood pressure reading from this monitor photo.",
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{encoded}"},
-                        },
-                    ],
-                },
-            ],
-            "temperature": 0,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "blood_pressure_reading",
-                    "strict": True,
-                    "schema": _RESPONSE_SCHEMA,
-                },
-            },
-        }
+        payload = self._build_payload(encoded)
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -104,19 +114,68 @@ class OpenRouterClient:
                 response = await client.post(
                     f"{self.base_url}/chat/completions", json=payload, headers=headers
                 )
+                try:
+                    return _parse_response(response)
+                except ResponseParseError as plain_error:
+                    # Some providers support vision but reject or ignore json_schema.
+                    # Retry only after a successful API response with unusable content.
+                    logger.info("Retrying recognition with JSON schema for model %s", self.model)
+                    payload["response_format"] = {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "blood_pressure_reading",
+                            "strict": False,
+                            "schema": _RESPONSE_SCHEMA,
+                        },
+                    }
+                    response = await client.post(
+                        f"{self.base_url}/chat/completions", json=payload, headers=headers
+                    )
+                    try:
+                        return _parse_response(response)
+                    except ResponseParseError as schema_error:
+                        raise ResponseParseError(
+                            f"Plain response: {plain_error}; JSON schema response: {schema_error}"
+                        ) from schema_error
         except httpx.TimeoutException as exc:
             raise RecognitionError("OpenRouter did not respond in time") from exc
         except httpx.HTTPError as exc:
             raise RecognitionError("Could not connect to OpenRouter") from exc
 
-        if response.status_code >= 400:
-            raise OpenRouterAPIError(response.status_code, _error_detail(response))
+    def _build_payload(self, encoded_image: str) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Extract the blood pressure reading from this monitor photo. "
+                                "Return only the JSON object with systolic, diastolic and pulse."
+                            ),
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/jpeg;base64,{encoded_image}"},
+                        },
+                    ],
+                },
+            ],
+            "temperature": 0,
+        }
 
-        try:
-            response_payload = response.json()
-        except (json.JSONDecodeError, ValueError) as exc:
-            raise ResponseParseError("OpenRouter returned invalid JSON") from exc
-        return parse_reading_response(response_payload)
+
+def _parse_response(response: httpx.Response) -> Reading:
+    if response.status_code >= 400:
+        raise OpenRouterAPIError(response.status_code, _error_detail(response))
+    try:
+        response_payload = response.json()
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise ResponseParseError("OpenRouter returned invalid JSON") from exc
+    return parse_reading_response(response_payload)
 
 
 def parse_reading_response(payload: dict[str, Any]) -> Reading:
@@ -127,13 +186,23 @@ def parse_reading_response(payload: dict[str, Any]) -> Reading:
 
     text = _content_text(content).strip()
     data = _decode_json_object(text)
-    systolic = _required_integer(data.get("systolic"), "systolic")
-    diastolic = _required_integer(data.get("diastolic"), "diastolic")
-    pulse = _optional_integer(data.get("pulse"), "pulse")
+    systolic = _required_integer(_field_value(data, "systolic"), "systolic")
+    diastolic = _required_integer(_field_value(data, "diastolic"), "diastolic")
+    pulse = _optional_integer(_field_value(data, "pulse"), "pulse")
     try:
         return Reading(systolic=systolic, diastolic=diastolic, pulse=pulse)
     except ValueError as exc:
         raise ResponseParseError(str(exc)) from exc
+
+
+def _field_value(data: dict[str, Any], field: str) -> Any:
+    normalized = {
+        re.sub(r"[\s-]+", "_", str(key).strip().lower()): value for key, value in data.items()
+    }
+    for alias in _FIELD_ALIASES[field]:
+        if alias in normalized:
+            return normalized[alias]
+    return None
 
 
 def _content_text(content: Any) -> str:
@@ -191,8 +260,16 @@ def _optional_integer(value: Any, field: str) -> int | None:
         raise ResponseParseError(f"{field} must be an integer or null")
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
-        return int(value.strip())
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        match = re.fullmatch(
+            r"\s*([+-]?\d+)(?:\.0+)?\s*(?:mm\s*hg|bpm|уд\.?\s*/\s*мин)?\s*",
+            value,
+            flags=re.IGNORECASE,
+        )
+        if match is not None:
+            return int(match.group(1))
     raise ResponseParseError(f"{field} must be an integer or null")
 
 
